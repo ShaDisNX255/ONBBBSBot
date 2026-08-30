@@ -1,0 +1,8 @@
+config.ini
+venv/
+__pycache__/
+*.pyc
+*.log
+commands.db
+commands.db-shm
+commands.db-wal
