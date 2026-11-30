@@ -6,6 +6,8 @@ import logging
 import sqlite3
 import threading
 
+from server_admin import ServerAdmin, EVENTS
+
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -55,6 +57,10 @@ BOT_LOOP = None
 BRIDGE_SERVER = None
 
 COMMAND_DB = "commands.db"
+SERVER_ADMIN = ServerAdmin(
+    COMMAND_DB, OWNER_ID, TELEGRAM_CHAT_ID,
+    config.get("bridge", "SERVER_NAME", fallback="shadis_hp"),
+)
 
 
 def init_command_db():
@@ -396,6 +402,13 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if self.path == "/admin/next":
+            if not self.bridge_authorized():
+                self.send_json(403, {"ok": False, "error": "unauthorized"})
+                return
+            self.send_json(200, {"ok": True, "request": SERVER_ADMIN.next_request()})
+            return
+
         if self.path == "/commands/next":
             if not self.bridge_authorized():
                 logger.warning(
@@ -432,6 +445,51 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
 
 
     def do_POST(self):
+        if self.path in ("/admin/result", "/admin/event"):
+            if not self.bridge_authorized():
+                self.send_json(403, {"ok": False, "error": "unauthorized"})
+                return
+            data = self.read_json_body()
+            if not isinstance(data, dict):
+                self.send_json(400, {"ok": False, "error": "invalid_payload"})
+                return
+            if self.path == "/admin/result":
+                request_id = data.get("request_id")
+                result = data.get("result")
+                if not isinstance(request_id, str) or not isinstance(result, dict):
+                    self.send_json(400, {"ok": False, "error": "invalid_result"})
+                    return
+                accepted = SERVER_ADMIN.accept_result(request_id, result)
+                self.send_json(200, {"ok": True, "accepted": accepted})
+                return
+            event = data.get("event")
+            if (
+                not isinstance(event, str) or event not in EVENTS
+                or not isinstance(data.get("player_name"), str)
+                or type(data.get("online_count")) is not int
+                or type(data.get("session_seconds", 0)) is not int
+            ):
+                self.send_json(400, {"ok": False, "error": "invalid_event"})
+                return
+            if not SERVER_ADMIN.enabled(event):
+                self.send_json(200, {"ok": True, "suppressed": True})
+                return
+            if BOT_LOOP is None:
+                self.send_json(503, {"ok": False, "error": "bot_not_ready"})
+                return
+            future = asyncio.run_coroutine_threadsafe(
+                SERVER_ADMIN.notify_event(self.server.application.bot, data), BOT_LOOP
+            )
+            try:
+                future.result(timeout=15)
+            except Exception:
+                future.cancel()
+                logger.exception("Failed to send player notification")
+                self.send_json(500, {"ok": False, "error": "telegram_send_failed"})
+                return
+            self.send_json(200, {"ok": True})
+            return
+
         if self.path == "/commands/ack":
             if not self.bridge_authorized():
                 logger.warning(
@@ -669,6 +727,7 @@ async def stop_bridge(application):
 
 def main():
     init_command_db()
+    SERVER_ADMIN.init_db()
 
     application = (
         Application.builder()
@@ -692,6 +751,8 @@ def main():
         )
     )
 
+    application.add_handler(CommandHandler("menu", SERVER_ADMIN.menu))
+    application.add_handler(CallbackQueryHandler(SERVER_ADMIN.button, pattern=r"^admin:"))
     application.add_handler(
         CallbackQueryHandler(
             bbs_button,
