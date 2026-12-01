@@ -226,7 +226,9 @@ class Announcements:
         if result is None:
             text = "No announcement acknowledgement received. Delivery is unconfirmed; do not assume it failed or resend blindly."
         elif result.get("ok") is not True:
-            text = f"Announcement not executed: {result.get('error', 'server error')}"
+            error = result.get("error")
+            text = (f"Announcement rejected: {error}" if error else
+                    "Server reported an error. Delivery is unconfirmed; do not resend blindly.")
         else:
             text = (f"Announcement processed — {self.admin.server_name}\n"
                     f"Players targeted: {result.get('targeted', 0)}\n"
