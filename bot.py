@@ -7,6 +7,7 @@ import sqlite3
 import threading
 
 from server_admin import ServerAdmin, EVENTS
+from announcements import Announcements
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -15,6 +16,8 @@ from telegram.ext import (
     Application,
     CallbackQueryHandler,
     CommandHandler,
+    MessageHandler,
+    filters,
     ContextTypes,
 )
 
@@ -61,6 +64,7 @@ SERVER_ADMIN = ServerAdmin(
     COMMAND_DB, OWNER_ID, TELEGRAM_CHAT_ID,
     config.get("bridge", "SERVER_NAME", fallback="shadis_hp"),
 )
+ANNOUNCEMENTS = Announcements(SERVER_ADMIN)
 
 
 def init_command_db():
@@ -751,7 +755,10 @@ def main():
         )
     )
 
-    application.add_handler(CommandHandler("menu", SERVER_ADMIN.menu))
+    application.add_handler(CommandHandler("menu", ANNOUNCEMENTS.menu))
+    application.add_handler(CommandHandler("cancel", ANNOUNCEMENTS.cancel))
+    application.add_handler(CallbackQueryHandler(ANNOUNCEMENTS.button, pattern=r"^ann:"))
+    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, ANNOUNCEMENTS.text))
     application.add_handler(CallbackQueryHandler(SERVER_ADMIN.button, pattern=r"^admin:"))
     application.add_handler(
         CallbackQueryHandler(
