@@ -10,6 +10,8 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 logger = logging.getLogger(__name__)
 REQUEST_TIMEOUT = 25
+ANNOUNCEMENT_TIMEOUT = 30
+ANNOUNCEMENT_KINDS = {"marquee", "temp_email"}
 MAX_REQUESTS = 8
 EVENTS = {"login": "Player logins", "logout": "Player logouts"}
 
@@ -82,6 +84,7 @@ class ServerAdmin:
             [InlineKeyboardButton("Server Status", callback_data="admin:status")],
             [InlineKeyboardButton("Online Players", callback_data="admin:players")],
             [InlineKeyboardButton("Configuration", callback_data="admin:config")],
+            [InlineKeyboardButton("Send Announcement", callback_data="ann:start")],
         ])
 
     def settings_keyboard(self):
@@ -107,16 +110,19 @@ class ServerAdmin:
             if self.requests[request_id]["expires"] <= now:
                 del self.requests[request_id]
 
-    def queue(self, kind):
+    def queue(self, kind, payload=None):
         with self.lock:
             self._expire_locked()
             if len(self.requests) >= MAX_REQUESTS:
                 return None
             request_id = uuid.uuid4().hex
+            timeout = ANNOUNCEMENT_TIMEOUT if kind in ANNOUNCEMENT_KINDS else REQUEST_TIMEOUT
             self.requests[request_id] = {
                 "kind": kind,
-                "expires": time.monotonic() + REQUEST_TIMEOUT,
+                "expires": time.monotonic() + timeout,
                 "result": None,
+                "payload": payload,
+                "dispatched": False,
             }
             return request_id
 
@@ -124,9 +130,23 @@ class ServerAdmin:
         with self.lock:
             self._expire_locked()
             for request_id, request in self.requests.items():
-                if request["result"] is None:
-                    return {"id": request_id, "kind": request["kind"]}
+                if request["result"] is not None:
+                    continue
+                result = {"id": request_id, "kind": request["kind"]}
+                if request["kind"] in ANNOUNCEMENT_KINDS:
+                    # Mutations are dispatched at most once; never retry an uncertain send.
+                    if request["dispatched"]:
+                        continue
+                    request["dispatched"] = True
+                    result["payload"] = request["payload"]
+                    result["expires_at"] = int(time.time() + max(0, request["expires"] - time.monotonic()))
+                return result
         return None
+
+    def abandon(self, request_id):
+        with self.lock:
+            request = self.requests.pop(request_id, None)
+            return bool(request and request["dispatched"])
 
     def accept_result(self, request_id, result):
         with self.lock:
@@ -223,6 +243,8 @@ class ServerAdmin:
                 name = str(p["name"]).replace("\n", " ")[:150]
                 area = str(p["area"]).replace("\n", " ")[:150]
                 line = f"\n• {name} — {area} ({duration(p['session_seconds'])})"
+                if p.get("player_id") is not None:
+                    line += f" | ID: {str(p['player_id'])[:150]}"
                 if len(current) + len(line) > 3500:
                     messages.append(current)
                     current = header + " (continued)"

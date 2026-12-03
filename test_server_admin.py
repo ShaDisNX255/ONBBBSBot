@@ -39,6 +39,33 @@ class ServerAdminTests(unittest.TestCase):
         self.assertIsNone(self.admin.next_request())
         self.assertFalse(self.admin.accept_result(request_id, {}))
 
+    def test_announcement_is_dispatched_only_once(self):
+        request_id = self.admin.queue("marquee", {"marquee": "Hello"})
+        request = self.admin.next_request()
+        self.assertEqual(request["id"], request_id)
+        self.assertEqual(request["payload"], {"marquee": "Hello"})
+        self.assertIn("expires_at", request)
+        self.assertIsNone(self.admin.next_request())
+        self.assertTrue(self.admin.accept_result(request_id, {"ok": True, "sent": 1}))
+        self.assertEqual(self.admin.take_result(request_id), {"ok": True, "sent": 1})
+
+    def test_expired_announcement_is_not_dispatched(self):
+        request_id = self.admin.queue("temp_email", {"title": "Test", "body": "Hello"})
+        self.admin.requests[request_id]["expires"] = 0
+        self.assertIsNone(self.admin.next_request())
+
+    def test_dispatched_announcement_does_not_block_reads(self):
+        self.admin.queue("marquee", {"marquee": "Hello"})
+        self.admin.next_request()
+        read_id = self.admin.queue("players")
+        self.assertEqual(self.admin.next_request()["id"], read_id)
+
+    def test_snapshot_shows_player_id(self):
+        result = {"ok": True, "online_count": 1, "players": [
+            {"name": "Test", "area": "default", "session_seconds": 1, "player_id": "123"}
+        ]}
+        self.assertIn("ID: 123", self.admin.format_result("players", result)[0])
+
     def test_format_snapshot(self):
         self.assertIn("No players online.", self.admin.format_result(
             "players", {"ok": True, "online_count": 0, "players": []}
